@@ -8,11 +8,14 @@
 //Modify//
 #include "FPSCharacter.generated.h"
 
+struct FGameplayTag;
 class UEliminationComponent;
 class UHealthComponent;
 class UCombatComponent;
 class UInputAction;
 class UCameraComponent;
+class UNiagaraSystem;
+class USoundBase;
 class USpringArmComponent;
 //Modify//
 class UAbilitySystemComponent;
@@ -82,6 +85,26 @@ public:
 	 * 服务器在 PossessedBy、客户端在 OnPlayerStateChanged 里各调用一次。
 	 */
 	void InitializeAbilitySystem();
+
+	/**
+	 * 服务端触发推进冲刺：临时降低地面摩擦并沿指定水平方向高速 LaunchCharacter，随后多播冲刺音画反馈。
+	 */
+	void ExecuteTacticalDash(const FVector& DashDirection, float DashSpeed, float DashDuration);
+
+	/** 多播推进冲刺的音效、第一人称 FOV 冲击与尾迹粒子反馈。 */
+	UFUNCTION(NetMulticast, Unreliable)
+	void NetMulticast_PlayDashFeedback(FVector_NetQuantizeNormal DashDirection);
+
+	/** 多播纳米护盾超充的施放音效反馈。 */
+	UFUNCTION(NetMulticast, Unreliable)
+	void NetMulticast_PlayShieldSurgeFeedback();
+
+	/** 多播投掷烟雾弹动作蒙太奇（本机玩家在第一人称手臂 Mesh1P 播放，其余视角在第三人称全身骨架播放）。 */
+	UFUNCTION(NetMulticast, Unreliable)
+	void NetMulticast_PlayThrowSmokeMontage();
+
+	/** 监听着陆事件以播放基于下落速度调制的脚部接触音效。 */
+	virtual void Landed(const FHitResult& Hit) override;
 	//Modify//
 
 	UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="FPS|Combat")
@@ -178,6 +201,50 @@ private:
 	/** 烟雾弹按键。填 Content/FPS_NetWork0/Input/InputAction/IA_Smoke。 */
 	UPROPERTY(EditAnywhere, Category = "FPS|Input")
 	TObjectPtr<UInputAction> IA_Smoke;
+
+	/** 推进冲刺按键（Q）。 */
+	UPROPERTY(EditAnywhere, Category = "FPS|Input")
+	TObjectPtr<UInputAction> IA_Dash;
+
+	/** 纳米护盾超充按键（F）。 */
+	UPROPERTY(EditAnywhere, Category = "FPS|Input")
+	TObjectPtr<UInputAction> IA_ShieldSurge;
+
+	/** 脉冲震荡雷按键（C）。 */
+	UPROPERTY(EditAnywhere, Category = "FPS|Input")
+	TObjectPtr<UInputAction> IA_EMP;
+
+	/** 战术声呐扫描按键（X）。 */
+	UPROPERTY(EditAnywhere, Category = "FPS|Input")
+	TObjectPtr<UInputAction> IA_TacticalScan;
+
+	/** 推进冲刺触发时的空气爆鸣音效。 */
+	UPROPERTY(EditDefaultsOnly, Category = "FPS|Audio")
+	TObjectPtr<USoundBase> DashSound;
+
+	/** 推进冲刺释放时在角色身上生成的尾迹 Niagara 特效。 */
+	UPROPERTY(EditDefaultsOnly, Category = "FPS|VFX")
+	TObjectPtr<UNiagaraSystem> DashTrailVfx;
+
+	/** 纳米护盾超充施放时的充能音效。 */
+	UPROPERTY(EditDefaultsOnly, Category = "FPS|Audio")
+	TObjectPtr<USoundBase> ShieldSurgeSound;
+
+	/** 跳跃落地接触地面时的脚步着陆音效。 */
+	UPROPERTY(EditDefaultsOnly, Category = "FPS|Audio")
+	TObjectPtr<USoundBase> LandContactSound;
+
+	/** 投掷烟雾弹时本机第一人称手臂播放的动作蒙太奇（使用 DefaultSlot）。 */
+	UPROPERTY(EditDefaultsOnly, Category = "FPS|Animation")
+	TObjectPtr<UAnimMontage> ThrowSmokeMontage1P;
+
+	/** 投掷烟雾弹时第三人称全身骨架播放的动作蒙太奇（使用 DefaultSlot）。 */
+	UPROPERTY(EditDefaultsOnly, Category = "FPS|Animation")
+	TObjectPtr<UAnimMontage> ThrowSmokeMontage3P;
+
+	/** 投掷烟雾弹蒙太奇的播放倍率，用于对齐出手帧与手雷释放延迟。 */
+	UPROPERTY(EditDefaultsOnly, Category = "FPS|Animation", meta = (ClampMin = "0.5", ClampMax = "2.5"))
+	float ThrowSmokePlayRate = 1.35f;
 	//Modify//
 
 	UFUNCTION()
@@ -196,6 +263,46 @@ private:
 	//Modify//
 	UFUNCTION()
 	void Input_Smoke();
+
+	/** 按下推进冲刺键后尝试通过 Ability.Dash 标签激活冲刺技能。 */
+	UFUNCTION()
+	void Input_Dash();
+
+	/** 按下纳米护盾超充键后尝试通过 Ability.ShieldSurge 标签激活技能。 */
+	UFUNCTION()
+	void Input_ShieldSurge();
+
+	/** 按下脉冲震荡雷键后尝试通过 Ability.EMP 标签激活技能。 */
+	UFUNCTION()
+	void Input_EMP();
+
+	/** 按下战术声呐扫描键后尝试通过 Ability.TacticalScan 标签激活技能。 */
+	UFUNCTION()
+	void Input_TacticalScan();
+
+	/** 响应 State.EMP.Slowed 标签增减，按 0.65 倍率切换地面最大行走速度。 */
+	void OnEMPSlowTagChanged(const FGameplayTag Tag, int32 NewCount);
+
+	/** 冲刺窗口结束时恢复默认地面摩擦系数。 */
+	void RestoreDashMovementParams();
+
+	/** 根据指定技能标签激活对应的 GAS 能力。 */
+	void TryActivateAbilityByTag(const FGameplayTag& AbilityTag);
+
+	/** 角色初始最大地面行走速度缓存（单位：cm/s，用于 EMP 减速结束后恢复）。 */
+	float BaseMaxWalkSpeed = 600.f;
+
+	/** 角色初始地面摩擦系数缓存（用于冲刺结束恢复）。 */
+	float BaseGroundFriction = 8.f;
+
+	/** 冲刺结束恢复移动参数的定时器句柄。 */
+	FTimerHandle DashRestoreTimerHandle;
+
+	/** 冲刺期间短暂拉宽视角后的当前附加 FOV 偏移（单位：deg）。 */
+	float DashFovOffset = 0.f;
+
+	/** 标记是否已绑定 EMP 减速标签监听，避免重复订阅。 */
+	bool bSlowTagBound = false;
 	//Modify//
 
 	UFUNCTION()

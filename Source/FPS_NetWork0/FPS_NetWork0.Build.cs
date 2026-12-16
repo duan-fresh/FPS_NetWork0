@@ -22,9 +22,10 @@ public class FPS_NetWork0 : ModuleRules
 			"Slate",
 			"UMG",
 			"SlateCore",
-			"MultiplayerSessions",
+			"MultiplayerSessions", 
 			"OnlineSubsystem", 
-			"OnlineSubsystemSteam" 
+			"OnlineSubsystemSteam",
+			"Niagara"
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[] {  });

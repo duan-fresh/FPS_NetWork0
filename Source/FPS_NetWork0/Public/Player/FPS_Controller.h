@@ -5,9 +5,12 @@
 #include "GameFramework/PlayerController.h"
 #include "FPS_Controller.generated.h"
 
+class AFPSCharacter;
+class UFPSTacticalHUDWidget;
 class UInputMappingContext;
 struct FInputActionValue;
 class UInputAction;
+class USoundBase;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FPlayerStateReplicated);
 
@@ -42,6 +45,18 @@ public:
 	//用于显示人数不够打不开游戏的请求
 	UFUNCTION(Client, Reliable)
 	void Client_ShowMatchMessage(const FString& Message);
+
+	/** 客户端接收战术声呐扫描结果，仅在本机视角对目标开启穿墙 CustomDepth 轮廓高亮并保持指定秒数。 */
+	UFUNCTION(Client, Reliable)
+	void Client_RevealScannedTargets(const TArray<AFPSCharacter*>& Targets, float DurationSeconds);
+
+	/** 供 UI 按钮统一调用：播放标准交互点击接触音效。 */
+	UFUNCTION(BlueprintCallable, Category = "FPS|Audio")
+	void PlayUIClickSound();
+
+	/** 供 UI 按钮统一调用：播放悬停轻触音效。 */
+	UFUNCTION(BlueprintCallable, Category = "FPS|Audio")
+	void PlayUIHoverSound();
 	
 #pragma endregion UI
 	
@@ -92,6 +107,22 @@ protected:
 	
 	virtual void BeginPlay() override;
 	virtual void SetupInputComponent() override;
+
+	/** 战术 HUD 覆盖层类（默认使用 C++ UFPSTacticalHUDWidget，可在蓝图指定 WBP_TacticalHUD）。 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "FPS|UI")
+	TSubclassOf<UFPSTacticalHUDWidget> TacticalHUDClass;
+
+	/** 声呐扫描发现敌方目标时在施放者本地播放的确认提示音。 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "FPS|Audio")
+	TObjectPtr<USoundBase> ScanTargetFoundSound;
+
+	/** UI 按钮点击接触音效。 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "FPS|Audio")
+	TObjectPtr<USoundBase> UIClickSound;
+
+	/** UI 按钮悬停轻触音效。 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "FPS|Audio")
+	TObjectPtr<USoundBase> UIHoverSound;
 	
 private:
 	UPROPERTY(EditAnywhere,Category="FPS|Input")
@@ -111,7 +142,20 @@ private:
 	
 	UPROPERTY(EditAnywhere,Category="FPS|Input")
 	TObjectPtr<UInputAction> QuitGameAction;
-	
+
+	/** 清理过期声呐目标的 CustomDepth 轮廓高亮状态。 */
+	void ClearScanHighlights();
+
+	/** 本机创建的战术 HUD 实例。 */
+	UPROPERTY(Transient)
+	TObjectPtr<UFPSTacticalHUDWidget> TacticalHUDWidget;
+
+	/** 当前处于声呐高亮中的敌方角色网格弱引用列表。 */
+	TArray<TWeakObjectPtr<class USkeletalMeshComponent>> HighlightedScanMeshes;
+
+	/** 声呐高亮结束清理定时器句柄。 */
+	FTimerHandle ScanHighlightTimerHandle;
+
 	UPROPERTY(EditAnywhere,Category="FPS|Input")
 	TObjectPtr<UInputAction> StartGameAction;
 	

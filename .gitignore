@@ -1,64 +1,23 @@
-# Visual Studio / Rider
-.vs/
-.idea/
-*.suo
-*.user
-*.sln.docstates
-*.opensdf
-*.sdf
-*.VC.db
-*.VC.opendb
+# ============================================
+# Git 只管理代码与配置，二进制资产由 Diversion 管理
+# ============================================
 
-# Unreal Engine
-Binaries/
-Build/
-DerivedDataCache/
-Intermediate/
-Saved/
-Plugins/
-Content/
-*.VC.db
-*.opensdf
-*.opendb
-*.sdf
-*.sln
-*.slnx
-*.suo
-*.xcodeproj
-*.xcworkspace
+# 1. 根目录下全部忽略
+/*
 
-# Compiled Object files
-*.slo
-*.lo
-*.o
-*.obj
+# 2. 放行代码、配置和说明文件
+!/Source/
+!/Config/
+!/Plugins/
+!/FPS_NetWork0.uproject
+!/README.md
+!/docs/
+!/.gitignore
+!/.gitattributes
+!/.dvignore
 
-# Precompiled Headers
-*.gch
-*.pch
-
-# Compiled Dynamic libraries
-*.so
-*.dylib
-*.dll
-
-# Compiled Static libraries
-*.lai
-*.la
-*.a
-*.lib
-
-# Executables
-*.exe
-*.out
-*.app
-*.ipa
-
-# OS Generated
-.DS_Store
-.DS_Store?
-._*
-.Spotlight-V100
-.Trashes
-ehthumbs.db
-Thumbs.db
+# 3. 插件里只放行源码和插件描述文件
+#    （Content/WBP_Menu.uasset、Resources/Icon128.png 都交给 Diversion）
+/Plugins/*/*
+!/Plugins/*/Source/
+!/Plugins/*/*.uplugin

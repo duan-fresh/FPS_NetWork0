@@ -1,5 +1,8 @@
 
 #include "Player/FPS_Controller.h"
+#include "Blueprint/UserWidget.h"
+#include "Character/FPSCharacter.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
 #include "InputActionValue.h"
@@ -12,13 +15,18 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerState.h"
 #include "Components/InputComponent.h"   
+#include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetSystemLibrary.h"  // UKismetSystemLibrary::QuitGame
-#include "Player/FPSPlayerState.h"       
+#include "Player/FPSPlayerState.h"
+#include "Sound/SoundBase.h"
+#include "TimerManager.h"
+#include "UI/TacticalHUDWidget.h"
 
 AFPS_Controller::AFPS_Controller()
 {
 	bReplicates = true;
 	bPawnAlive = true;
+	TacticalHUDClass = UFPSTacticalHUDWidget::StaticClass();
 }
 
 void AFPS_Controller::BeginPlay()
@@ -39,13 +47,21 @@ void AFPS_Controller::BeginPlay()
 			const FString LocalPlayerName = FPSGameInstance->GetLocalPlayerName();
 			if (!LocalPlayerName.IsEmpty())
 			{
-				GEngine->AddOnScreenDebugMessage(
-				-1,              
-				5.0f,            
-				FColor::Yellow,  
-				TEXT("Set name Debug!") 
-			);
 				Server_SetPlayerName(LocalPlayerName);
+			}
+		}
+
+		// 在对战关卡内自动挂载科幻战术 HUD（Lobby / Startup 菜单关卡跳过）
+		const FString MapName = World ? World->GetMapName() : FString();
+		if (!MapName.Contains(TEXT("Lobby")) && !MapName.Contains(TEXT("Startup")))
+		{
+			TSubclassOf<UFPSTacticalHUDWidget> HudClassToCreate = TacticalHUDClass
+				? TacticalHUDClass
+				: TSubclassOf<UFPSTacticalHUDWidget>(UFPSTacticalHUDWidget::StaticClass());
+			TacticalHUDWidget = CreateWidget<UFPSTacticalHUDWidget>(this, HudClassToCreate);
+			if (IsValid(TacticalHUDWidget))
+			{
+				TacticalHUDWidget->AddToViewport(5);
 			}
 		}
 	}
@@ -66,9 +82,89 @@ void AFPS_Controller::OnRep_PlayerState()
 
 void AFPS_Controller::Client_ShowMatchMessage_Implementation(const FString& Message)
 {
+	if (IsValid(TacticalHUDWidget))
+	{
+		TacticalHUDWidget->ShowNotificationBanner(Message, 3.5f);
+		return;
+	}
 	if (GEngine)
 	{
-		GEngine->AddOnScreenDebugMessage(-1, 5.f, FColor::Yellow, Message);
+		GEngine->AddOnScreenDebugMessage(-1, 5.f, FColor::Cyan, Message);
+	}
+}
+
+void AFPS_Controller::Client_RevealScannedTargets_Implementation(const TArray<AFPSCharacter*>& Targets, float DurationSeconds)
+{
+	if (!IsLocalController())
+	{
+		return;
+	}
+
+	ClearScanHighlights();
+
+	int32 ValidCount = 0;
+	for (AFPSCharacter* TargetChar : Targets)
+	{
+		if (!IsValid(TargetChar))
+		{
+			continue;
+		}
+		if (USkeletalMeshComponent* Mesh3P = TargetChar->GetMesh())
+		{
+			Mesh3P->SetRenderCustomDepth(true);
+			Mesh3P->SetCustomDepthStencilValue(2);
+			HighlightedScanMeshes.Add(Mesh3P);
+			++ValidCount;
+		}
+	}
+
+	if (IsValid(TacticalHUDWidget))
+	{
+		TacticalHUDWidget->NotifyScanTargets(ValidCount, DurationSeconds);
+	}
+
+	if (ValidCount > 0 && IsValid(ScanTargetFoundSound))
+	{
+		UGameplayStatics::PlaySound2D(this, ScanTargetFoundSound, 0.85f);
+	}
+
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().SetTimer(
+			ScanHighlightTimerHandle,
+			this,
+			&AFPS_Controller::ClearScanHighlights,
+			FMath::Max(0.5f, DurationSeconds),
+			false);
+	}
+}
+
+void AFPS_Controller::ClearScanHighlights()
+{
+	for (const TWeakObjectPtr<USkeletalMeshComponent>& MeshPtr : HighlightedScanMeshes)
+	{
+		if (USkeletalMeshComponent* Mesh3P = MeshPtr.Get())
+		{
+			Mesh3P->SetRenderCustomDepth(false);
+			Mesh3P->SetCustomDepthStencilValue(0);
+		}
+	}
+	HighlightedScanMeshes.Reset();
+}
+
+void AFPS_Controller::PlayUIClickSound()
+{
+	if (IsLocalController() && IsValid(UIClickSound))
+	{
+		UGameplayStatics::PlaySound2D(this, UIClickSound, 0.75f);
+	}
+}
+
+void AFPS_Controller::PlayUIHoverSound()
+{
+	if (IsLocalController() && IsValid(UIHoverSound))
+	{
+		UGameplayStatics::PlaySound2D(this, UIHoverSound, 0.45f);
 	}
 }
 

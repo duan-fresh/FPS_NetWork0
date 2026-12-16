@@ -27,7 +27,10 @@
 #include "AbilitySystemComponent.h"
 #include "AbilitySystem/FPSAttributeSet.h"
 #include "GameplayEffect.h"
+#include "NiagaraFunctionLibrary.h"
+#include "NiagaraSystem.h"
 #include "Player/FPSPlayerState.h"
+#include "Sound/SoundBase.h"
 #include "Tags/ShooterGameplayTags.h"
 //Modify//
 
@@ -107,6 +110,12 @@ void AFPSCharacter::BeginPlay()
 	Super::BeginPlay();
 	Camera1P->SetFieldOfView(DefaultFieldOfView);
 	StartingAimRotation=FRotator(0.0f,GetBaseAimRotation().Pitch,0.0f);
+
+	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		BaseMaxWalkSpeed = MoveComp->MaxWalkSpeed;
+		BaseGroundFriction = MoveComp->GroundFriction;
+	}
 	
 	if (HasAuthority())//只有服务器才可以进行权威数据的管理，，？？Warning：错误要放在BeginPlay中
 	{
@@ -126,6 +135,20 @@ void AFPSCharacter::Tick(float DeltaTime)
 	Super::Tick(DeltaTime);
 	CalculateFABRIK_SocketTransform();
 	CalculateTurnParameters(DeltaTime);
+
+	// 冲刺结束后平滑把第一人称附加 FOV 偏移插值回 0，避免生硬跳变
+	if (IsLocallyControlled() && IsValid(Camera1P) && DashFovOffset > 0.05f)
+	{
+		DashFovOffset = FMath::FInterpTo(DashFovOffset, 0.f, DeltaTime, 10.f);
+		if (DashFovOffset <= 0.05f)
+		{
+			DashFovOffset = 0.f;
+		}
+		if (!CombatComponent || !CombatComponent->bAiming)
+		{
+			Camera1P->SetFieldOfView(DefaultFieldOfView + DashFovOffset);
+		}
+	}
 }
 
 //死亡在客户端和服务器端都进行的函数
@@ -260,7 +283,26 @@ void AFPSCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCompon
 	//Modify//
 	// 烟雾弹：沿用工程现有的"输入绑在角色上"的风格（Q10 的既定方案），
 	// 不用参考工程那套"Controller + TryActivateAbilitiesByTag"的做法，避免两种风格并存。
-	EnhancedInputComponent->BindAction(IA_Smoke,ETriggerEvent::Started,this,&AFPSCharacter::Input_Smoke);
+	if (IsValid(IA_Smoke))
+	{
+		EnhancedInputComponent->BindAction(IA_Smoke,ETriggerEvent::Started,this,&AFPSCharacter::Input_Smoke);
+	}
+	if (IsValid(IA_Dash))
+	{
+		EnhancedInputComponent->BindAction(IA_Dash, ETriggerEvent::Started, this, &AFPSCharacter::Input_Dash);
+	}
+	if (IsValid(IA_ShieldSurge))
+	{
+		EnhancedInputComponent->BindAction(IA_ShieldSurge, ETriggerEvent::Started, this, &AFPSCharacter::Input_ShieldSurge);
+	}
+	if (IsValid(IA_EMP))
+	{
+		EnhancedInputComponent->BindAction(IA_EMP, ETriggerEvent::Started, this, &AFPSCharacter::Input_EMP);
+	}
+	if (IsValid(IA_TacticalScan))
+	{
+		EnhancedInputComponent->BindAction(IA_TacticalScan, ETriggerEvent::Started, this, &AFPSCharacter::Input_TacticalScan);
+	}
 	//Modify//
 }
 
@@ -337,8 +379,20 @@ void AFPSCharacter::InitializeAbilitySystem()
 		// 标记存在 PlayerState 上（跨重生保留），避免重生后能力被重复授予。
 		FPSPlayerState->EnsureStartupState(this);
 
-		// 重生出来的新角色不应该带着上一局的死亡标签。
+		// 重生出来的新角色不应该带着上一局的死亡或减速标签。
 		AbilitySystemComponent->RemoveLooseGameplayTag(FPSTags::TAG_State_Dead.GetTag());
+		AbilitySystemComponent->RemoveLooseGameplayTag(FPSTags::TAG_State_EMP_Slowed.GetTag());
+	}
+
+	if (!bSlowTagBound)
+	{
+		bSlowTagBound = true;
+		AbilitySystemComponent->RegisterGameplayTagEvent(
+			FPSTags::TAG_State_EMP_Slowed.GetTag(),
+			EGameplayTagEventType::NewOrRemoved).AddUObject(this, &AFPSCharacter::OnEMPSlowTagChanged);
+		OnEMPSlowTagChanged(
+			FPSTags::TAG_State_EMP_Slowed.GetTag(),
+			AbilitySystemComponent->GetTagCount(FPSTags::TAG_State_EMP_Slowed.GetTag()));
 	}
 
 	// 把 GAS 的当前属性同步给本角色的 UHealthComponent。
@@ -358,13 +412,177 @@ void AFPSCharacter::InitializeAbilitySystem()
 
 void AFPSCharacter::Input_Smoke()
 {
-	// 按键 -> 按标签激活能力。能力本身是 ServerOnly，
-	// 客户端这一次调用会被 GAS 转成 ServerTryActivateAbility RPC，由服务器执行。
+	TryActivateAbilityByTag(FPSTags::TAG_Ability_Smoke.GetTag());
+}
+
+void AFPSCharacter::Input_Dash()
+{
+	TryActivateAbilityByTag(FPSTags::TAG_Ability_Dash.GetTag());
+}
+
+void AFPSCharacter::Input_ShieldSurge()
+{
+	TryActivateAbilityByTag(FPSTags::TAG_Ability_ShieldSurge.GetTag());
+}
+
+void AFPSCharacter::Input_EMP()
+{
+	TryActivateAbilityByTag(FPSTags::TAG_Ability_EMP.GetTag());
+}
+
+void AFPSCharacter::Input_TacticalScan()
+{
+	TryActivateAbilityByTag(FPSTags::TAG_Ability_TacticalScan.GetTag());
+}
+
+void AFPSCharacter::TryActivateAbilityByTag(const FGameplayTag& AbilityTag)
+{
 	if (UAbilitySystemComponent* AbilitySystemComponent = GetAbilitySystemComponent())
 	{
 		FGameplayTagContainer AbilityTags;
-		AbilityTags.AddTag(FPSTags::TAG_Ability_Smoke.GetTag());
+		AbilityTags.AddTag(AbilityTag);
 		AbilitySystemComponent->TryActivateAbilitiesByTag(AbilityTags);
+	}
+}
+
+void AFPSCharacter::ExecuteTacticalDash(const FVector& DashDirection, float DashSpeed, float DashDuration)
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		// 临时降低摩擦让冲刺距离不被地面阻力瞬间吃掉，随后定时器复位
+		MoveComp->GroundFriction = 0.25f;
+		const FVector LaunchVel = DashDirection.GetSafeNormal() * DashSpeed + FVector(0.f, 0.f, 120.f);
+		LaunchCharacter(LaunchVel, true, true);
+
+		if (UWorld* World = GetWorld())
+		{
+			World->GetTimerManager().SetTimer(
+				DashRestoreTimerHandle,
+				this,
+				&AFPSCharacter::RestoreDashMovementParams,
+				FMath::Max(0.05f, DashDuration),
+				false);
+		}
+	}
+
+	NetMulticast_PlayDashFeedback(DashDirection.GetSafeNormal());
+}
+
+void AFPSCharacter::RestoreDashMovementParams()
+{
+	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		MoveComp->GroundFriction = BaseGroundFriction;
+	}
+}
+
+void AFPSCharacter::OnEMPSlowTagChanged(const FGameplayTag Tag, int32 NewCount)
+{
+	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		MoveComp->MaxWalkSpeed = (NewCount > 0) ? (BaseMaxWalkSpeed * 0.65f) : BaseMaxWalkSpeed;
+	}
+}
+
+void AFPSCharacter::NetMulticast_PlayDashFeedback_Implementation(FVector_NetQuantizeNormal DashDirection)
+{
+	if (GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+
+	if (IsValid(DashSound))
+	{
+		UGameplayStatics::PlaySoundAtLocation(this, DashSound, GetActorLocation());
+	}
+
+	if (IsValid(DashTrailVfx))
+	{
+		// 在角色背后喷口偏移处生成短促一次性蓝青喷气，避免粒子遮挡第一人称视野
+		const FVector ForwardDir = FVector(DashDirection).GetSafeNormal();
+		const FVector ThrusterLocation = GetActorLocation() - ForwardDir * 28.f + FVector(0.f, 0.f, -12.f);
+		UNiagaraFunctionLibrary::SpawnSystemAtLocation(
+			GetWorld(),
+			DashTrailVfx,
+			ThrusterLocation,
+			ForwardDir.Rotation(),
+			FVector::OneVector,
+			/*bAutoDestroy=*/true,
+			/*bAutoActivate=*/true,
+			ENCPoolMethod::AutoRelease);
+	}
+
+	if (IsLocallyControlled())
+	{
+		DashFovOffset = 12.f;
+	}
+}
+
+void AFPSCharacter::NetMulticast_PlayShieldSurgeFeedback_Implementation()
+{
+	if (GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+
+	if (IsValid(ShieldSurgeSound))
+	{
+		UGameplayStatics::PlaySoundAtLocation(this, ShieldSurgeSound, GetActorLocation());
+	}
+}
+
+void AFPSCharacter::NetMulticast_PlayThrowSmokeMontage_Implementation()
+{
+	if (GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+
+	const float PlayRate = FMath::Clamp(ThrowSmokePlayRate, 0.5f, 2.5f);
+
+	// 本地视角在第一人称手臂播放投掷动作，远端视角在第三人称全身骨架播放
+	if (IsLocallyControlled())
+	{
+		if (IsValid(Mesh1P) && IsValid(ThrowSmokeMontage1P))
+		{
+			if (UAnimInstance* AnimInst1P = Mesh1P->GetAnimInstance())
+			{
+				AnimInst1P->Montage_Play(ThrowSmokeMontage1P, PlayRate);
+			}
+		}
+	}
+	else
+	{
+		if (USkeletalMeshComponent* Mesh3P = GetMesh(); IsValid(Mesh3P) && IsValid(ThrowSmokeMontage3P))
+		{
+			if (UAnimInstance* AnimInst3P = Mesh3P->GetAnimInstance())
+			{
+				AnimInst3P->Montage_Play(ThrowSmokeMontage3P, PlayRate);
+			}
+		}
+	}
+}
+
+void AFPSCharacter::Landed(const FHitResult& Hit)
+{
+	Super::Landed(Hit);
+
+	if (GetNetMode() == NM_DedicatedServer || !IsValid(LandContactSound))
+	{
+		return;
+	}
+
+	const float FallSpeed = FMath::Abs(GetVelocity().Z);
+	if (FallSpeed > 220.f)
+	{
+		const float Volume = FMath::GetMappedRangeValueClamped(FVector2D(220.f, 1100.f), FVector2D(0.35f, 1.0f), FallSpeed);
+		const float Pitch = FMath::FRandRange(0.92f, 1.08f);
+		UGameplayStatics::PlaySoundAtLocation(this, LandContactSound, Hit.ImpactPoint, Volume, Pitch);
 	}
 }
 //Modify//

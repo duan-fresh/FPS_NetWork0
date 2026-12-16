@@ -9,6 +9,8 @@
 #include "Weapon.generated.h"
 
 class UMaterialInstanceDynamic;
+class USoundAttenuation;
+class USoundBase;
 enum EPhysicalSurface : int;
 
 UENUM()
@@ -53,6 +55,9 @@ public:
 	void FireTrace(FHitResult& Hit,const float FireRange);
 	
 	void Local_Fire(const FVector& ImpactPoint,const FVector& ImpactNormal,TEnumAsByte<EPhysicalSurface> ImpactSurfaceType,bool bIsFistPerson);
+
+	/** 根据命中点的物理表面材质在世界空间播放对应的弹着接触音效。 */
+	void PlayImpactContactSound(const FVector& ImpactPoint, TEnumAsByte<EPhysicalSurface> ImpactSurfaceType) const;
 	
 	void Auth_Fire();
 	
@@ -100,6 +105,18 @@ public:
 	
 	UPROPERTY(EditDefaultsOnly, Category = "FPS|Icon")
 	TObjectPtr<UMaterialInterface> WeaponIcon;
+
+	/** 按物理表面类型区分的弹着接触音效映射表（Character / Concrete / Glass / Metal）。 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "FPS|Audio")
+	TMap<TEnumAsByte<EPhysicalSurface>, TObjectPtr<USoundBase>> SurfaceImpactSounds;
+
+	/** 未匹配到具体物理表面时的默认弹着接触音效。 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "FPS|Audio")
+	TObjectPtr<USoundBase> DefaultImpactSound;
+
+	/** 弹着接触音效的空间衰减配置。 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "FPS|Audio")
+	TObjectPtr<USoundAttenuation> ImpactSoundAttenuation;
 	
 	EWeaponStatus WeaponStatus;
 protected:

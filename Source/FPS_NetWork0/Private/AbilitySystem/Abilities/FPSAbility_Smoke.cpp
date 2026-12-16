@@ -3,10 +3,12 @@
 #include "AbilitySystem/Abilities/FPSAbility_Smoke.h"
 
 #include "AbilitySystem/Smoke/FPSmokeCube.h"
+#include "Character/FPSCharacter.h"
 #include "Engine/World.h"
 #include "GameFramework/Controller.h"
 #include "GameFramework/Pawn.h"
 #include "Tags/ShooterGameplayTags.h"
+#include "TimerManager.h"
 
 UFPSAbility_Smoke::UFPSAbility_Smoke()
 {
@@ -44,6 +46,55 @@ void UFPSAbility_Smoke::ActivateAbility(
 		return;
 	}
 
+	CachedSpecHandle = Handle;
+	CachedActivationInfo = ActivationInfo;
+
+	// 立即向所有端多播投掷蒙太奇，让挥臂动作与手雷出手帧衔接自然
+	if (AFPSCharacter* FPSChar = Cast<AFPSCharacter>(AvatarActor))
+	{
+		FPSChar->NetMulticast_PlayThrowSmokeMontage();
+	}
+
+	if (ThrowReleaseDelay > KINDA_SMALL_NUMBER)
+	{
+		World->GetTimerManager().SetTimer(
+			ThrowReleaseTimerHandle,
+			this,
+			&UFPSAbility_Smoke::ReleaseSmokeProjectile,
+			ThrowReleaseDelay,
+			false);
+	}
+	else
+	{
+		ReleaseSmokeProjectile();
+	}
+}
+
+void UFPSAbility_Smoke::EndAbility(
+	const FGameplayAbilitySpecHandle Handle,
+	const FGameplayAbilityActorInfo* ActorInfo,
+	const FGameplayAbilityActivationInfo ActivationInfo,
+	bool bReplicateEndAbility,
+	bool bWasCancelled)
+{
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(ThrowReleaseTimerHandle);
+	}
+
+	Super::EndAbility(Handle, ActorInfo, ActivationInfo, bReplicateEndAbility, bWasCancelled);
+}
+
+void UFPSAbility_Smoke::ReleaseSmokeProjectile()
+{
+	AActor* AvatarActor = GetAvatarActorFromActorInfo();
+	UWorld* World = GetWorld();
+	if (!IsValid(AvatarActor) || !IsValid(World) || !IsValid(SmokeCubeClass))
+	{
+		EndAbility(CachedSpecHandle, CurrentActorInfo, CachedActivationInfo, /*bReplicateEndAbility=*/true, /*bWasCancelled=*/true);
+		return;
+	}
+
 	// ---------------- 求投掷方向 ----------------
 	// 优先用控制器的视点（准星指向），拿不到就退回角色自身的朝向。
 	FVector ViewLocation = AvatarActor->GetActorLocation();
@@ -77,7 +128,6 @@ void UFPSAbility_Smoke::ActivateAbility(
 		SmokeCube->Launch(ThrowDirection * ThrowSpeed);
 	}
 
-	// 烟雾是独立 Actor，能力本身没有需要维持的状态，立刻结束。
-	// bReplicateEndAbility = true：让客户端也知道这次激活结束了（配合冷却图标之类的表现）。
-	EndAbility(Handle, ActorInfo, ActivationInfo, /*bReplicateEndAbility=*/true, /*bWasCancelled=*/false);
+	// 烟雾已投出并独立运行，正式结束本次技能激活
+	EndAbility(CachedSpecHandle, CurrentActorInfo, CachedActivationInfo, /*bReplicateEndAbility=*/true, /*bWasCancelled=*/false);
 }

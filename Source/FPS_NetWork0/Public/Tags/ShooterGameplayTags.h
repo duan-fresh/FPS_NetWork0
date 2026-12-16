@@ -21,23 +21,49 @@ namespace FPSTags
 	/* ---------- 能力 ---------- */
 	// 烟雾弹能力：按键激活（UFPSAbility_Smoke 的 AssetTag，也是按键激活时用的查询标签）
 	UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_Ability_Smoke);
+	// 推进冲刺能力：按键激活（Q）
+	UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_Ability_Dash);
+	// 纳米护盾超充能力：按键激活（F）
+	UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_Ability_ShieldSurge);
+	// 脉冲震荡雷能力：按键激活（C）
+	UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_Ability_EMP);
+	// 战术声呐扫描能力：按键激活（X）
+	UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_Ability_TacticalScan);
 	// 预留：带此标签的能力在被 GiveAbility 时自动激活（UFPSAbilitySystemComponent::HandleAutoActivatedAbility）
 	UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_Ability_ActivateOnGiven);
 
 	/* ---------- 冷却 ---------- */
 	// 烟雾弹冷却：由 GE_SmokeCooldown 授予，同时是 UFPSAbility_Smoke 的 ActivationBlockedTags
 	UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_Cooldown_Smoke);
+	// 推进冲刺冷却
+	UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_Cooldown_Dash);
+	// 纳米护盾超充冷却
+	UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_Cooldown_ShieldSurge);
+	// 脉冲震荡雷冷却
+	UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_Cooldown_EMP);
+	// 战术声呐扫描冷却
+	UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_Cooldown_TacticalScan);
 
 	/* ---------- SetByCaller 数据 ---------- */
 	// 子弹直击伤害（注意：调用方赋的值永远是【负数】，见 FPSCharacter::DoDamage_Implementation）
 	UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_Data_Damage_Bullet);
 	// 持续伤害每一跳的伤害（同样是负数）
 	UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_Data_Damage_Fire);
+	// 脉冲震荡雷爆炸伤害（同样是负数）
+	UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_Data_Damage_EMP);
 
 	/* ---------- 状态 ---------- */
 	// 死亡：由 AFPSCharacter::OnDeathStarted 以 LooseGameplayTag 形式挂上，
 	// 重生时移除。DoT 的 Application/Ongoing TagRequirements 靠它来"不作用于尸体"。
 	UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_State_Dead);
+	// 推进冲刺状态
+	UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_State_Dashing);
+	// 纳米护盾持续恢复状态
+	UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_State_ShieldSurging);
+	// 脉冲震荡减速状态
+	UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_State_EMP_Slowed);
+	// 被战术声呐扫描高亮状态
+	UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_State_Scanned);
 
 	/* ---------- GameplayEffect 标识（AssetTag） ---------- */
 	// 燃烧类 DoT 的标识，方便按类型查询/批量移除
@@ -48,5 +74,13 @@ namespace FPSTags
 	UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_GameplayCue_Smoke);
 	// 燃烧 DoT 的持续表现（跟随被点燃的角色）
 	UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_GameplayCue_DamageOverTime_Burn);
+	// 推进冲刺表现
+	UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_GameplayCue_Dash);
+	// 纳米护盾超充表现
+	UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_GameplayCue_ShieldSurge);
+	// 脉冲震荡雷爆炸表现
+	UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_GameplayCue_EMP_Explode);
+	// 战术声呐扫描脉冲表现
+	UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_GameplayCue_TacticalScan);
 }
 //Modify//

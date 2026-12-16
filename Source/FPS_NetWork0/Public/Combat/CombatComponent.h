@@ -15,6 +15,7 @@ class AWeapon;
 class UWeaponData;
 class UDataAsset;
 class UInputAction;
+class USoundBase;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FReticleChanged,UMaterialInstanceDynamic*,ReticleInstanceDynamic,const FReticleParams&,ReticleParams, bool, bCurrentlyTargetingPlayer);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FAmmoCounterChanged,UMaterialInstanceDynamic*,AmmoCounterInstanceDynamic,int32,CurRounds,int32,MaxRounds);
@@ -23,6 +24,7 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FAimingStatusChanged, bool, bIsAimin
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FHitPlayerStatusChanged, bool, bIsHitPlayer);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FCurrentReserveAmmoChanged, int32, RoundsInReserve, int32, RoundsInWeapon, UMaterialInterface*, WeaponIconMaterial);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_FiveParams(FRoundReported, AActor*, Attacker, AActor*, Victim, bool, bHit, bool, bHeadShot, bool, bLethal);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams(FLocalHitFeedback, bool, bHeadShot, bool, bShieldHit, bool, bShieldBroken, bool, bLethal);
 
 UCLASS(ClassGroup=(Custom), meta=(BlueprintSpawnableComponent))
 class FPS_NETWORK0_API UCombatComponent : public UActorComponent
@@ -60,6 +62,10 @@ public:
 	
 	UPROPERTY(BlueprintAssignable)
 	FRoundReported OnRoundReported;
+
+	/** 本地玩家命中敌人后触发的反馈事件（供战术 HUD 播放对应颜色命中叉）。 */
+	UPROPERTY(BlueprintAssignable)
+	FLocalHitFeedback OnLocalHitFeedback;
 	
 	void Initiate_CycleWeapon();
 	void Initiate_ReloadWeapon();
@@ -156,6 +162,30 @@ private:
 	
 	UPROPERTY(EditDefaultsOnly, Category = "FPS|Weapon")
 	TArray<TSubclassOf<AWeapon>> DefaultWeaponClasses;
+
+	/** 普通命中敌方躯体时的 2D 确认音效。 */
+	UPROPERTY(EditDefaultsOnly, Category = "FPS|Audio")
+	TObjectPtr<USoundBase> HitConfirmSound;
+
+	/** 命中敌人护盾时的 2D 能量受击反馈音。 */
+	UPROPERTY(EditDefaultsOnly, Category = "FPS|Audio")
+	TObjectPtr<USoundBase> ShieldHitSound;
+
+	/** 击碎敌人护盾瞬间的 2D 破盾音效。 */
+	UPROPERTY(EditDefaultsOnly, Category = "FPS|Audio")
+	TObjectPtr<USoundBase> ShieldBreakSound;
+
+	/** 爆头命中的 2D 清脆暴击音效。 */
+	UPROPERTY(EditDefaultsOnly, Category = "FPS|Audio")
+	TObjectPtr<USoundBase> HeadshotSound;
+
+	/** 击杀淘汰敌人时的 2D 终结确认音效。 */
+	UPROPERTY(EditDefaultsOnly, Category = "FPS|Audio")
+	TObjectPtr<USoundBase> KillConfirmSound;
+
+	/** 服务端将命中、护盾击穿与爆头击杀结果回传给攻击者本地客户端以播音画反馈。 */
+	UFUNCTION(Client, Unreliable)
+	void Client_OnHitFeedback(bool bHeadShot, bool bShieldHit, bool bShieldBroken, bool bLethal);
 	
 	UFUNCTION()
 	AWeapon* SpawnWeapon(const TSubclassOf<AWeapon> Weaponclass) const;

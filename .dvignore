@@ -1,0 +1,84 @@
+# dv-ignore-version: 1
+# === Unreal Engine 5 项目专用 .dvignore ===
+
+# --- UE 编译产物与本地缓存 ---
+Binaries/
+Plugins/*/Binaries/
+Intermediate/
+Plugins/*/Intermediate/
+DerivedDataCache/
+Saved/
+WritePermissions.*.temp
+
+# Build 目录仅保留图标与 PakBlacklist
+Build/*
+!Build/Windows/
+Build/Windows/*
+!Build/Windows/Application.ico
+!Build/Windows/PakBlacklist-*.txt
+
+# --- 编译中间文件与可执行文件 ---
+*.slo
+*.lo
+*.o
+*.obj
+*.gch
+*.pch
+*.mod
+*.so
+*.dylib
+*.lai
+*.la
+*.a
+*.lib
+*.pdb
+*.exe
+*.out
+*.app
+*.ipa
+
+# --- Visual Studio / Rider / IDE 本地文件 ---
+.vs/
+.vscode/
+.idea/
+*.code-workspace
+compile_commands.json
+.vsconfig
+*.sln
+*.slnx
+*.suo
+*.user
+*.DotSettings.user
+*.opensdf
+*.sdf
+*.opendb
+*.VC.db
+*.VC.opendb
+*.xcodeproj
+*.xcworkspace
+
+# --- Content 目录策略 ---
+# 放行 Content 下所有资产（覆盖可能残留的 .gitignore 规则）
+!Content/
+!Content/**
+# 放在 !Content/** 之后，排除个人草稿与烘焙缓存
+Content/Developers/
+# *_BuiltData.uasset   ← 用了静态/烘焙光照就保持注释，提交它
+
+# --- Git / 系统 / 临时文件 ---
+.git/
+.DS_Store
+Thumbs.db
+Desktop.ini
+*~
+*.swp
+*.log
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal

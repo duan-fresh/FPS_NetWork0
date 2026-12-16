@@ -1,40 +1,49 @@
-// Fill out your copyright notice in the Description page of Project Settings.
-
 #include "AbilitySystem/Smoke/FPSmokeCube.h"
 
 #include "AbilitySystemBlueprintLibrary.h"
 #include "AbilitySystemComponent.h"
+#include "Components/AudioComponent.h"
+#include "Components/PostProcessComponent.h"
+#include "Components/SphereComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "GameFramework/ProjectileMovementComponent.h"
 #include "GameplayEffectTypes.h"
+#include "Kismet/GameplayStatics.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "Net/UnrealNetwork.h"
+#include "NiagaraComponent.h"
+#include "NiagaraSystem.h"
+#include "Sound/SoundBase.h"
+#include "TimerManager.h"
 #include "UObject/ConstructorHelpers.h"
+
+#pragma region InternalHelpers
+
+namespace
+{
+	/** 触发弹跳接触反馈的最小法向碰撞速度阈值（单位：cm/s），防止贴地微滑抖动高频刷音。 */
+	constexpr float MinBounceFeedbackSpeed = 120.f;
+}
+
+#pragma endregion InternalHelpers
+
+#pragma region Lifecycle
 
 AFPSmokeCube::AFPSmokeCube()
 {
-	PrimaryActorTick.bCanEverTick = false;
+	PrimaryActorTick.bCanEverTick = true;
+	PrimaryActorTick.bStartWithTickEnabled = false;
 
-	// 服务端生成，自动复制到所有客户端；位置靠移动复制同步。
 	bReplicates = true;
 	SetReplicateMovement(true);
 
-	// 引擎自带的Cube与基础材质，保证即使蓝图里什么都不填也能看见东西。
-	// 真正使用的材质请在 BP_SmokeCube里覆盖成M_Smoke。
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeMeshFinder(TEXT("/Engine/BasicShapes/Cube.Cube"));
 	if (CubeMeshFinder.Succeeded())
 	{
 		CubeMesh = CubeMeshFinder.Object;
 	}
 
-	static ConstructorHelpers::FObjectFinder<UMaterialInterface> FallbackMaterialFinder(
-		TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
-	if (FallbackMaterialFinder.Succeeded())
-	{
-		SmokeMaterial = FallbackMaterialFinder.Object;
-	}
-
-	// ---------------- 网格 ----------------
 	MeshComponent = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("SmokeMesh"));
 	SetRootComponent(MeshComponent);
 	MeshComponent->SetStaticMesh(CubeMesh);
@@ -43,45 +52,66 @@ AFPSmokeCube::AFPSmokeCube()
 		MeshComponent->SetMaterial(0, SmokeMaterial);
 	}
 
-	// 碰撞策略：除了地面以外谁都不挡。
-	//   - 对 WorldStatic  Block：让 ProjectileMovement 有一次落地判定
-	//   - 对其它一切     Ignore：玩家可以走进去、子弹可以穿过去（Weapon 自定义通道也被这条覆盖）
+	// 仅阻挡静态场景以执行真实弹跳，忽略 Pawn 与自定义 Weapon 通道以免卡人或挡子弹
 	MeshComponent->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
 	MeshComponent->SetCollisionObjectType(ECC_WorldDynamic);
 	MeshComponent->SetCollisionResponseToAllChannels(ECR_Ignore);
 	MeshComponent->SetCollisionResponseToChannel(ECC_WorldStatic, ECR_Block);
 	MeshComponent->SetGenerateOverlapEvents(false);
 	MeshComponent->SetCastShadow(false);
-
-	// 飞行途中的体积：小方块
 	MeshComponent->SetRelativeScale3D(FVector(FlyingScale));
 
-	// ---------------- 投射物运动 ----------------
 	ProjectileMovement = CreateDefaultSubobject<UProjectileMovementComponent>(TEXT("ProjectileMovement"));
 	ProjectileMovement->SetUpdatedComponent(MeshComponent);
-	// 初速度由 AFPSmokeCube::Launch() 直接写 Velocity，这里保持 0。
 	ProjectileMovement->InitialSpeed = 0.f;
-	ProjectileMovement->MaxSpeed = 0.f; // 0 = 不限制
-	ProjectileMovement->bRotationFollowsVelocity = false;
-	ProjectileMovement->bShouldBounce = false;
+	ProjectileMovement->MaxSpeed = 0.f;
+	ProjectileMovement->bRotationFollowsVelocity = true;
+	ProjectileMovement->bShouldBounce = true;
+	ProjectileMovement->Bounciness = 0.32f;
+	ProjectileMovement->Friction = 0.48f;
+	ProjectileMovement->BounceVelocityStopSimulatingThreshold = 90.f;
 	ProjectileMovement->ProjectileGravityScale = 1.f;
-}
 
-void AFPSmokeCube::BeginPlay()
-{
-	Super::BeginPlay();
+	TrailVfxComponent = CreateDefaultSubobject<UNiagaraComponent>(TEXT("TrailVfx"));
+	TrailVfxComponent->SetupAttachment(MeshComponent);
+	TrailVfxComponent->bAutoActivate = false;
 
-	if (HasAuthority())
+	SmokeCloudVfxComponent = CreateDefaultSubobject<UNiagaraComponent>(TEXT("SmokeCloudVfx"));
+	SmokeCloudVfxComponent->SetupAttachment(MeshComponent);
+	SmokeCloudVfxComponent->bAutoActivate = false;
+
+	SmokeVolumeSphere = CreateDefaultSubobject<USphereComponent>(TEXT("SmokeVolumeSphere"));
+	SmokeVolumeSphere->SetupAttachment(MeshComponent);
+	SmokeVolumeSphere->SetSphereRadius(SmokeRadius);
+	SmokeVolumeSphere->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	SmokeVolumeSphere->SetCollisionObjectType(ECC_WorldDynamic);
+	SmokeVolumeSphere->SetCollisionResponseToAllChannels(ECR_Ignore);
+	SmokeVolumeSphere->SetCollisionResponseToChannel(ECC_Pawn, ECR_Overlap);
+	SmokeVolumeSphere->SetGenerateOverlapEvents(false);
+
+	InsideSmokePostProcess = CreateDefaultSubobject<UPostProcessComponent>(TEXT("InsideSmokePostProcess"));
+	InsideSmokePostProcess->SetupAttachment(SmokeVolumeSphere);
+	InsideSmokePostProcess->bUnbound = false;
+	InsideSmokePostProcess->BlendRadius = 80.f;
+	InsideSmokePostProcess->Priority = 10.f;
+	InsideSmokePostProcess->BlendWeight = 0.f;
+	InsideSmokePostProcess->bEnabled = false;
+
+	SmokeLoopAudioComponent = CreateDefaultSubobject<UAudioComponent>(TEXT("SmokeLoopAudio"));
+	SmokeLoopAudioComponent->SetupAttachment(MeshComponent);
+	SmokeLoopAudioComponent->bAutoActivate = false;
+
+	SmokeVolumeMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("SmokeVolumeMesh"));
+	SmokeVolumeMesh->SetupAttachment(MeshComponent);
+	SmokeVolumeMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	SmokeVolumeMesh->SetGenerateOverlapEvents(false);
+	SmokeVolumeMesh->SetCastShadow(false);
+	SmokeVolumeMesh->SetHiddenInGame(true);
+	SmokeVolumeMesh->SetVisibility(false);
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> SphereMeshFinder(TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+	if (SphereMeshFinder.Succeeded())
 	{
-		SetLifeSpan(LifeSeconds);
-		ProjectileMovement->OnProjectileStop.AddDynamic(this, &AFPSmokeCube::OnProjectileStopped);
-	}
-	else
-	{
-		// 客户端不做本地模拟：位置完全跟随服务器的移动复制，
-		// 否则两端各跑一套积分，落点会不一致。
-		ProjectileMovement->StopMovementImmediately();
-		ProjectileMovement->SetComponentTickEnabled(false);
+		SmokeVolumeMesh->SetStaticMesh(SphereMeshFinder.Object);
 	}
 }
 
@@ -89,36 +119,244 @@ void AFPSmokeCube::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 
-	// 只复制"是否已落地"，够客户端切换视觉即可。
 	DOREPLIFETIME(AFPSmokeCube, bDeployed);
 }
 
-//在蓝图调用的函数
+void AFPSmokeCube::BeginPlay()
+{
+	Super::BeginPlay();
+
+	if (IsValid(MeshComponent))
+	{
+		if (IsValid(CubeMesh) && MeshComponent->GetStaticMesh() != CubeMesh)
+		{
+			MeshComponent->SetStaticMesh(CubeMesh);
+		}
+		if (IsValid(SmokeMaterial))
+		{
+			MeshComponent->SetMaterial(0, SmokeMaterial);
+		}
+		MeshComponent->SetRelativeScale3D(FVector(FlyingScale));
+	}
+
+	if (GetNetMode() != NM_DedicatedServer && IsValid(TrailVfxComponent) && IsValid(TrailVfxSystem) && !bDeployed)
+	{
+		TrailVfxComponent->SetAsset(TrailVfxSystem);
+		TrailVfxComponent->Activate(true);
+	}
+
+	if (HasAuthority())
+	{
+		// 投掷途中给一个宽裕的飞行上限，正式展开后会把生命周期重置为 LifeSeconds
+		SetLifeSpan(LifeSeconds + MaxFuseSeconds + 2.0f);
+		ProjectileMovement->OnProjectileStop.AddDynamic(this, &AFPSmokeCube::OnProjectileStopped);
+		ProjectileMovement->OnProjectileBounce.AddDynamic(this, &AFPSmokeCube::OnProjectileBounced);
+	}
+	else
+	{
+		// 客户端禁止本地弹道积分，完全跟随服务端移动复制以避免落点分叉
+		ProjectileMovement->StopMovementImmediately();
+		ProjectileMovement->SetComponentTickEnabled(false);
+	}
+}
+
+void AFPSmokeCube::Tick(float DeltaTime)
+{
+	Super::Tick(DeltaTime);
+
+	if (!bDeployed || GetNetMode() == NM_DedicatedServer)
+	{
+		SetActorTickEnabled(false);
+		return;
+	}
+
+	DeployedElapsedSeconds += DeltaTime;
+
+	// 在销毁前 SmokeFadeOutSeconds 进入消散阶段，提前停止粒子发射并淡出循环音效
+	const float FadeOutStartSeconds = FMath::Max(0.1f, LifeSeconds - SmokeFadeOutSeconds);
+	if (!bFadeOutTriggered && DeployedElapsedSeconds >= FadeOutStartSeconds)
+	{
+		bFadeOutTriggered = true;
+		if (IsValid(SmokeCloudVfxComponent))
+		{
+			SmokeCloudVfxComponent->Deactivate();
+		}
+		if (IsValid(SmokeLoopAudioComponent) && SmokeLoopAudioComponent->IsPlaying())
+		{
+			SmokeLoopAudioComponent->FadeOut(SmokeFadeOutSeconds * 0.8f, 0.f);
+		}
+	}
+
+	if (IsValid(InsideSmokePostProcess) && InsideSmokePostProcess->bEnabled)
+	{
+		float TargetWeight = 1.0f;
+		if (DeployedElapsedSeconds < DeployFadeInSeconds)
+		{
+			TargetWeight = FMath::Clamp(DeployedElapsedSeconds / FMath::Max(0.05f, DeployFadeInSeconds), 0.f, 1.f);
+		}
+		else if (DeployedElapsedSeconds >= FadeOutStartSeconds)
+		{
+			const float FadeProgress = (DeployedElapsedSeconds - FadeOutStartSeconds) / FMath::Max(0.1f, SmokeFadeOutSeconds);
+			TargetWeight = FMath::Clamp(1.0f - FadeProgress, 0.f, 1.f);
+		}
+
+		InsideSmokePostProcess->BlendWeight = TargetWeight;
+	}
+
+	if (IsValid(SmokeVolumeMID))
+	{
+		float VolumeAlpha = 1.0f;
+		if (DeployedElapsedSeconds < DeployFadeInSeconds)
+		{
+			VolumeAlpha = FMath::Clamp(DeployedElapsedSeconds / FMath::Max(0.05f, DeployFadeInSeconds), 0.f, 1.f);
+		}
+		else if (DeployedElapsedSeconds >= FadeOutStartSeconds)
+		{
+			const float FadeProgress = (DeployedElapsedSeconds - FadeOutStartSeconds) / FMath::Max(0.1f, SmokeFadeOutSeconds);
+			VolumeAlpha = FMath::Clamp(1.0f - FadeProgress, 0.f, 1.f);
+		}
+		SmokeVolumeMID->SetScalarParameterValue(TEXT("DeployAlpha"), VolumeAlpha);
+	}
+}
+
+#pragma endregion Lifecycle
+
+#pragma region PublicInterface
+
 void AFPSmokeCube::Launch(const FVector& InitialVelocity)
 {
 	if (!HasAuthority() || !IsValid(ProjectileMovement))
 	{
 		return;
 	}
-	// 把内部计算的Velocity 同步给 UpdatedComponent（物理速度 /GetVelocity()），它不是"标记移动复制"的开关
-	//bReplicateMovement的复制是每帧自己打包FRepMovement，跟这个调用无关。
+
 	ProjectileMovement->Velocity = InitialVelocity;
 	ProjectileMovement->UpdateComponentVelocity();
+
+	// 启动最大引信兜底定时器，确保弹体在陡坡持续反弹时也能准时爆烟
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().SetTimer(
+			MaxFuseTimerHandle,
+			this,
+			&AFPSmokeCube::DeploySmoke,
+			MaxFuseSeconds,
+			false);
+	}
 }
 
-void AFPSmokeCube::OnProjectileStopped(const FHitResult& ImpactResult)
+#pragma endregion PublicInterface
+
+#pragma region CoreLogic
+
+void AFPSmokeCube::DeploySmoke()
 {
-	// 落地：立刻停住，避免静止后还被滑动/重力带着走。
+	if (!HasAuthority() || bDeployed)
+	{
+		return;
+	}
+
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(MaxFuseTimerHandle);
+	}
+
 	if (IsValid(ProjectileMovement))
 	{
 		ProjectileMovement->StopMovementImmediately();
 		ProjectileMovement->SetComponentTickEnabled(false);
 	}
 
-	// 服务器自己先切一次视觉；bDeployed 复制到客户端后由 OnRep_Deployed 再切一次。
 	bDeployed = true;
+	SetLifeSpan(LifeSeconds);
 	ApplyDeployedVisuals();
 	ExecuteLandingCue();
+}
+
+void AFPSmokeCube::OnProjectileStopped(const FHitResult& ImpactResult)
+{
+	DeploySmoke();
+}
+
+void AFPSmokeCube::OnProjectileBounced(const FHitResult& ImpactResult, const FVector& ImpactVelocity)
+{
+	const float ImpactSpeed = ImpactVelocity.Size();
+	if (ImpactSpeed < MinBounceFeedbackSpeed)
+	{
+		return;
+	}
+
+	NetMulticast_PlayBounceFeedback(ImpactResult.ImpactPoint, ImpactSpeed);
+}
+
+void AFPSmokeCube::ApplyDeployedVisuals()
+{
+	if (IsValid(TrailVfxComponent))
+	{
+		TrailVfxComponent->DeactivateImmediate();
+	}
+
+	if (GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+
+	DeployedElapsedSeconds = 0.f;
+	bFadeOutTriggered = false;
+
+	// 展开后固定向上对齐朝向，确保烟雾云喷射口与半径朝世界正向展开
+	SetActorRotation(FRotator::ZeroRotator);
+
+	if (IsValid(SmokeVolumeSphere))
+	{
+		SmokeVolumeSphere->SetSphereRadius(SmokeRadius);
+		SmokeVolumeSphere->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+		SmokeVolumeSphere->SetGenerateOverlapEvents(true);
+	}
+
+	if (IsValid(SmokeCloudVfxComponent) && IsValid(SmokeCloudVfxSystem))
+	{
+		SmokeCloudVfxComponent->SetAsset(SmokeCloudVfxSystem);
+		SmokeCloudVfxComponent->Activate(true);
+	}
+
+	if (IsValid(SmokeVolumeMesh) && IsValid(SmokeVolumeMaterial))
+	{
+		// BasicShapes/Sphere 半径为 50cm，按 SmokeRadius / 50 放大并略微上抬以形成饱满的落地烟云
+		const float SphereScale = FMath::Max(1.0f, SmokeRadius / 50.f);
+		SmokeVolumeMesh->SetRelativeLocation(FVector(0.f, 0.f, SmokeRadius * 0.35f));
+		SmokeVolumeMesh->SetRelativeScale3D(FVector(SphereScale));
+		SmokeVolumeMID = SmokeVolumeMesh->CreateDynamicMaterialInstance(0, SmokeVolumeMaterial);
+		if (IsValid(SmokeVolumeMID))
+		{
+			SmokeVolumeMID->SetScalarParameterValue(TEXT("Radius"), SmokeRadius);
+			SmokeVolumeMID->SetScalarParameterValue(TEXT("DeployAlpha"), 0.0f);
+		}
+		SmokeVolumeMesh->SetHiddenInGame(false);
+		SmokeVolumeMesh->SetVisibility(true);
+	}
+
+	if (IsValid(InsideSmokePostProcess) && IsValid(InsideSmokePostProcessMaterial))
+	{
+		InsideSmokePostProcess->Settings.WeightedBlendables.Array.Reset();
+		InsideSmokePostProcess->Settings.AddBlendable(InsideSmokePostProcessMaterial, 1.0f);
+		InsideSmokePostProcess->BlendWeight = 0.f;
+		InsideSmokePostProcess->bEnabled = true;
+	}
+
+	if (IsValid(DeploySound))
+	{
+		UGameplayStatics::PlaySoundAtLocation(this, DeploySound, GetActorLocation());
+	}
+
+	if (IsValid(SmokeLoopAudioComponent) && IsValid(SmokeLoopSound))
+	{
+		SmokeLoopAudioComponent->SetSound(SmokeLoopSound);
+		SmokeLoopAudioComponent->FadeIn(0.35f, 1.0f);
+	}
+
+	SetActorTickEnabled(true);
+	OnSmokeDeployed();
 }
 
 void AFPSmokeCube::OnRep_Deployed()
@@ -129,30 +367,14 @@ void AFPSmokeCube::OnRep_Deployed()
 	}
 }
 
-void AFPSmokeCube::ApplyDeployedVisuals()
-{
-	//不放缩
-	// if (IsValid(MeshComponent))
-	// {
-	// 	MeshComponent->SetRelativeScale3D(FVector(DeployedScale));
-	// }
-
-	// 专用服务器上没有渲染，物理/特效都没意义，直接跳过。
-	if (GetNetMode() != NM_DedicatedServer)
-	{
-		OnSmokeDeployed();
-	}
-}
-
 void AFPSmokeCube::ExecuteLandingCue()
 {
 	if (!LandingCueTag.IsValid())
 	{
 		return;
 	}
-	// 用【投掷者的 ASC】而不是本 Actor 自己：
-	//   - ASC 挂在 AFPSPlayerState 上，对所有客户端都"相关"，NetMulticast 能覆盖到每个人；
-	//   - 若把 ASC 挂在投掷物上，投掷物一旦离开相关性范围，部分客户端就收不到 Cue。
+
+	// 借用投掷者 PlayerState 上的 ASC 发送 Cue，保证全图网络相关性内的客户端都能收到爆发表现
 	AActor* InstigatorActor = Cast<AActor>(GetInstigator());
 	UAbilitySystemComponent* InstigatorASC =
 		UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(InstigatorActor);
@@ -160,14 +382,43 @@ void AFPSmokeCube::ExecuteLandingCue()
 	{
 		return;
 	}
+
 	FGameplayCueParameters CueParameters;
 	CueParameters.Location = GetActorLocation();
 	CueParameters.Normal = FVector::UpVector;
 	CueParameters.Instigator = InstigatorActor;
 	CueParameters.EffectCauser = this;
-	// 服务端调用：引擎内部走 NetMulticast_InvokeGameplayCueExecuted_WithParams，
-	// 服务端自己与所有客户端都会执行一次。
 	InstigatorASC->ExecuteGameplayCue(LandingCueTag, CueParameters);
 }
-//可以额外加GC_Smoke，使用Cue，或是实现蓝图函数，使用粒子效果
-	
+
+#pragma endregion CoreLogic
+
+#pragma region Presentation
+
+void AFPSmokeCube::NetMulticast_PlayBounceFeedback_Implementation(FVector_NetQuantize ImpactLocation, float ImpactSpeed)
+{
+	if (GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+
+	if (IsValid(BounceSound))
+	{
+		// 按碰撞速度轻微调制音量与音高，让连续二次弹跳听感更自然
+		const float VolumeMultiplier = FMath::GetMappedRangeValueClamped(
+			FVector2D(MinBounceFeedbackSpeed, 1000.f),
+			FVector2D(0.35f, 1.0f),
+			ImpactSpeed);
+		const float PitchMultiplier = FMath::FRandRange(0.94f, 1.06f);
+		UGameplayStatics::PlaySoundAtLocation(
+			this,
+			BounceSound,
+			ImpactLocation,
+			VolumeMultiplier,
+			PitchMultiplier);
+	}
+
+	OnSmokeBounced(ImpactLocation, ImpactSpeed);
+}
+
+#pragma endregion Presentation

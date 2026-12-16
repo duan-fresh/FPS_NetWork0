@@ -9,8 +9,11 @@
 #include "FPS_NetWork0/FPS_NetWork0.h"
 #include "GameFramework/Character.h"
 #include "Interfaces/PlayerInterface.h"
+#include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetMathLibrary.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Sound/SoundAttenuation.h"
+#include "Sound/SoundBase.h"
 
 
 AWeapon::AWeapon()
@@ -159,6 +162,38 @@ void AWeapon::Local_Fire(const FVector& ImpactPoint, const FVector& ImpactNormal
 			++Sequence;
 		}
 	}
+}
+
+void AWeapon::PlayImpactContactSound(const FVector& ImpactPoint, TEnumAsByte<EPhysicalSurface> ImpactSurfaceType) const
+{
+	if (GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+
+	USoundBase* SelectedSound = nullptr;
+	if (const TObjectPtr<USoundBase>* Found = SurfaceImpactSounds.Find(ImpactSurfaceType))
+	{
+		SelectedSound = Found->Get();
+	}
+	if (!IsValid(SelectedSound))
+	{
+		SelectedSound = DefaultImpactSound.Get();
+	}
+	if (!IsValid(SelectedSound))
+	{
+		return;
+	}
+
+	const float Pitch = FMath::FRandRange(0.93f, 1.07f);
+	UGameplayStatics::PlaySoundAtLocation(
+		this,
+		SelectedSound,
+		ImpactPoint,
+		1.0f,
+		Pitch,
+		0.f,
+		ImpactSoundAttenuation);
 }
 
 void AWeapon::Auth_Fire()

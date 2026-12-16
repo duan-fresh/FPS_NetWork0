@@ -6,8 +6,12 @@
 //Modify//
 #include "AbilitySystemBlueprintLibrary.h"
 #include "AbilitySystemComponent.h"
+#include "AbilitySystem/FPSAttributeSet.h"
 #include "GameplayEffect.h"
+#include "Player/FPSPlayerState.h"
+#include "Sound/SoundBase.h"
 #include "Tags/ShooterGameplayTags.h"
+#include "Kismet/GameplayStatics.h"
 //Modify//
 #include "TimerManager.h"
 #include "Animation/AnimInstance.h"
@@ -426,6 +430,10 @@ void UCombatComponent::Local_Fire()
 	
 	EPhysicalSurface ImpactSurfaceType=Hit.PhysMaterial.IsValid(false) ? Hit.PhysMaterial->SurfaceType.GetValue() : SurfaceType1;
 	CurrentWeapon->Local_Fire(Hit.ImpactPoint,Hit.ImpactNormal,ImpactSurfaceType,true);
+	if (Hit.bBlockingHit)
+	{
+		CurrentWeapon->PlayImpactContactSound(Hit.ImpactPoint, ImpactSurfaceType);
+	}
 	OnRoundsChanged.Broadcast(CurrentWeapon->Ammo,CurrentWeapon->MaxCapacity, CurrentReserveAmmo);
 	
 	GetWorld()->GetTimerManager().SetTimer(FireTimer,this,&ThisClass::Timer_AutoFire,CurrentWeapon->FireTime);
@@ -450,9 +458,31 @@ void UCombatComponent::Sever_Fire_Implementation(const FHitResult& Hit)
 	//Modify//
 	
 	bool bLethal = false;
+	bool bShieldHit = false;
+	bool bShieldBroken = false;
 	if (bHit)
 	{
+		float PreShield = 0.f;
+		const AFPSPlayerState* VictimPS = nullptr;
+		if (const APawn* VictimPawn = Cast<APawn>(Hit.GetActor()))
+		{
+			VictimPS = VictimPawn->GetPlayerState<AFPSPlayerState>();
+			if (IsValid(VictimPS) && IsValid(VictimPS->GetFPSAttributeSet()))
+			{
+				PreShield = VictimPS->GetFPSAttributeSet()->GetShield();
+				bShieldHit = (PreShield > 0.f);
+			}
+		}
+
 		bLethal = IPlayerInterface::Execute_DoDamage(Hit.GetActor(), CurrentWeapon->Damage, GetOwner());
+
+		if (bShieldHit && IsValid(VictimPS) && IsValid(VictimPS->GetFPSAttributeSet()))
+		{
+			const float PostShield = VictimPS->GetFPSAttributeSet()->GetShield();
+			bShieldBroken = (PostShield <= 0.f);
+		}
+
+		Client_OnHitFeedback(bHeadShot, bShieldHit, bShieldBroken, bLethal);
 
 		//Modify//
 		// ---------------- 额外受击持续扣血（DoT）----------------
@@ -510,6 +540,10 @@ void UCombatComponent::NetMulticast_Fire_Implementation(const FHitResult& Hit,in
 		
 		EPhysicalSurface ImpactSurfaceType = Hit.PhysMaterial.IsValid(false) ? Hit.PhysMaterial->SurfaceType.GetValue() : SurfaceType1;
 		CurrentWeapon->Local_Fire(Hit.ImpactPoint, Hit.ImpactNormal, ImpactSurfaceType, false);
+		if (Hit.bBlockingHit)
+		{
+			CurrentWeapon->PlayImpactContactSound(Hit.ImpactPoint, ImpactSurfaceType);
+		}
 	
 		UAnimMontage* Montage3P = WeaponDataAsset->ThirdMontages.FindChecked(CurrentWeapon->WeaponType).FireAnim;
 		USkeletalMeshComponent* Mesh3P = IPlayerInterface::Execute_GetMesh3P(GetOwner());
@@ -582,6 +616,40 @@ float UCombatComponent::GetFOV() const
 		return *FOV;
 	}
 	return 90.0f;
+}
+
+void UCombatComponent::Client_OnHitFeedback_Implementation(bool bHeadShot, bool bShieldHit, bool bShieldBroken, bool bLethal)
+{
+	APawn* OwningPawn = Cast<APawn>(GetOwner());
+	if (!IsValid(OwningPawn) || !OwningPawn->IsLocallyControlled())
+	{
+		return;
+	}
+
+	OnLocalHitFeedback.Broadcast(bHeadShot, bShieldHit, bShieldBroken, bLethal);
+
+	USoundBase* FeedbackSound = HitConfirmSound.Get();
+	if (bLethal && IsValid(KillConfirmSound))
+	{
+		FeedbackSound = KillConfirmSound.Get();
+	}
+	else if (bHeadShot && IsValid(HeadshotSound))
+	{
+		FeedbackSound = HeadshotSound.Get();
+	}
+	else if (bShieldBroken && IsValid(ShieldBreakSound))
+	{
+		FeedbackSound = ShieldBreakSound.Get();
+	}
+	else if (bShieldHit && IsValid(ShieldHitSound))
+	{
+		FeedbackSound = ShieldHitSound.Get();
+	}
+
+	if (IsValid(FeedbackSound))
+	{
+		UGameplayStatics::PlaySound2D(this, FeedbackSound, 0.85f);
+	}
 }
 
 

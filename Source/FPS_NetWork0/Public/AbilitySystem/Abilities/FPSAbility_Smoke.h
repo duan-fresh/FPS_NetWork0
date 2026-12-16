@@ -47,6 +47,17 @@ protected:
 		const FGameplayAbilityActivationInfo ActivationInfo,
 		const FGameplayEventData* TriggerEventData) override;
 
+	/** 能力结束或被取消时清理延迟出手定时器，防止角色死亡后仍误掷烟雾弹。 */
+	virtual void EndAbility(
+		const FGameplayAbilitySpecHandle Handle,
+		const FGameplayAbilityActorInfo* ActorInfo,
+		const FGameplayAbilityActivationInfo ActivationInfo,
+		bool bReplicateEndAbility,
+		bool bWasCancelled) override;
+
+	/** 在投掷挥臂出手帧实际生成并抛出烟雾弹实体，随后结束本次技能激活。 */
+	void ReleaseSmokeProjectile();
+
 	/** 要生成的烟雾 Actor，蓝图里指向 BP_SmokeCube。 */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "FPS|Smoke")
 	TSubclassOf<AFPSmokeCube> SmokeCubeClass;
@@ -62,6 +73,20 @@ protected:
 	/** 生成点沿视线方向的前移距离，避免和投掷者自己重叠。 */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "FPS|Smoke")
 	float SpawnForwardOffset = 100.f;
+
+	/** 播放投掷动画后延迟释放烟雾弹的等待时间（单位：s），与 OverhandThrow 挥臂出手帧对齐。 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "FPS|Smoke", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float ThrowReleaseDelay = 0.28f;
+
+private:
+	/** 等待挥臂出手帧的延迟释放定时器句柄。 */
+	FTimerHandle ThrowReleaseTimerHandle;
+
+	/** 缓存的本次激活句柄，用于延迟释放完成后准确调用 EndAbility。 */
+	FGameplayAbilitySpecHandle CachedSpecHandle;
+
+	/** 缓存的本次激活上下文信息。 */
+	FGameplayAbilityActivationInfo CachedActivationInfo;
 };
 
 /* ============================================================================
